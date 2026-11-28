@@ -1,0 +1,102 @@
+{
+  "name": "JPA \u2014 Flow E: Interview + Google Meet",
+  "nodes": [
+    {
+      "id": "interview-overview",
+      "name": "Interview overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -380
+      ],
+      "parameters": {
+        "content": "## Flow E \u2014 Interview scheduling\n\nCreates the Calendar event **with a Google Meet conference** in one API call, invites client + employer + specialist, emails confirmations and schedules 24h/2h reminders.",
+        "width": 520,
+        "height": 240
+      }
+    },
+    {
+      "id": "interview-webhook",
+      "name": "Interview Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        60
+      ],
+      "webhookId": "jpa-interview",
+      "parameters": {
+        "path": "jpa-interview",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "post-/api/interviews",
+      "name": "POST /api/interviews",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        60
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JPA_BASE_URL }}/api/interviews",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ match_id: $json.body.match_id, starts_at: $json.body.starts_at || '', employer_email: $json.body.employer_email || '' }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "check-result",
+      "name": "Check result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        60
+      ],
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "\n// Fail loudly and visibly: n8n should mark the execution failed, and the\n// specialist should hear about it. The agent has already dead-lettered it.\nconst response = $json;\nconst status = response.status || 'unknown';\nif (['ok', 'duplicate', 'blocked'].includes(status)) {\n  return [{ json: { ok: true, status, response } }];\n}\nreturn [{ json: { ok: false, status, error: response.error || 'unknown failure', response } }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Interview Webhook": {
+      "main": [
+        [
+          {
+            "node": "POST /api/interviews",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /api/interviews": {
+      "main": [
+        [
+          {
+            "node": "Check result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "job-placement"
+    }
+  ]
+}

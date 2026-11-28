@@ -1,0 +1,249 @@
+{
+  "name": "JPA \u2014 Flow A/B/C: Intake \u2192 CV \u2192 Matching",
+  "nodes": [
+    {
+      "id": "intake-overview",
+      "name": "Intake overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -420
+      ],
+      "parameters": {
+        "content": "## Flow A \u2014 New client intake\n\nGoogle Form (or Sheets trigger) \u2192 agent `/hooks/intake`.\n\nThe agent does: validate \u2192 CRM upsert (dedupe key) \u2192 Sheets sync \u2192 CV (Flow B) \u2192 match (Flow C) \u2192 welcome email \u2192 specialist task.\n\n**Human-in-the-loop:** this workflow never contacts an employer.",
+        "width": 520,
+        "height": 260
+      }
+    },
+    {
+      "id": "intake-webhook",
+      "name": "Intake Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        60
+      ],
+      "webhookId": "jpa-intake",
+      "parameters": {
+        "path": "jpa-intake",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "sheets-trigger",
+      "name": "Google Sheets Trigger (form responses)",
+      "type": "n8n-nodes-base.googleSheetsTrigger",
+      "typeVersion": 1,
+      "position": [
+        -40,
+        260
+      ],
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $env.INTAKE_SHEET_ID }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Form Responses 1",
+          "mode": "list"
+        },
+        "options": {}
+      },
+      "notes": "Google Forms has no webhook; point the form at a response sheet and poll it. Disable this node if you use the webhook (Apps Script / n8n form trigger).",
+      "notesInFlow": true
+    },
+    {
+      "id": "map-form-row-to-answers",
+      "name": "Map form row to answers",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        160
+      ],
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "\n// Map a Google Sheets response row (or a raw form payload) to the canonical\n// intake shape this agent expects. Field labels come from app/connectors/forms.py\n// (FORM_SPEC) \u2014 keep this list in sync if you edit the form.\nconst row = $json;\n\n// ---- demo/test mode: run the whole flow without a real form ----------------\nif (($env.JPA_MODE || 'demo') === 'demo' && !row.answers && !row['Full name']) {\n  return [{ json: { responseId: 'n8n-demo-' + Date.now(), answers: {\n    q_full_name: { textAnswers: { answers: [{ value: 'Amara Okafor' }] } },\n    q_email: { textAnswers: { answers: [{ value: 'amara.okafor@example.test' }] } },\n    q_phone: { textAnswers: { answers: [{ value: '07700 900421' }] } },\n    q_location: { textAnswers: { answers: [{ value: 'Leeds' }] } },\n    q_skills: { textAnswers: { answers: [{ value: 'warehouse operations, picking, packing, stock control' }] } },\n    q_certifications: { textAnswers: { answers: [{ value: 'Counterbalance forklift, First aid' }] } },\n    q_work_history: { textAnswers: { answers: [{ value: 'Warehouse Operative | Bright Logistics | 2019-2023 | Picked and packed orders.' }] } },\n    q_availability: { textAnswers: { answers: [{ value: 'Immediately' }] } },\n    q_preferred_job_types: { textAnswers: { answers: [{ value: 'Warehouse / logistics' }] } },\n    q_consent_share_cv: { textAnswers: { answers: [{ value: 'Yes, I agree' }] } },\n  } } }];\n}\n\nconst LABELS = {\n  'Full name': 'q_full_name',\n  'Email address': 'q_email',\n  'Phone number': 'q_phone',\n  'Town / city you live in': 'q_location',\n  'Postcode (first part is fine)': 'q_postcode',\n  'Languages you speak': 'q_languages',\n  'Skills (comma separated)': 'q_skills',\n  'Certifications / licences (comma separated)': 'q_certifications',\n  'When can you start?': 'q_availability',\n  'How would you get to work?': 'q_transport',\n  'Longest acceptable commute (minutes)': 'q_max_commute_minutes',\n  'What kind of work are you looking for?': 'q_preferred_job_types',\n  'Annual salary expectation (numbers only, GBP)': 'q_salary_expectation',\n  'Is there anything that makes finding work harder?': 'q_barriers',\n  'Any adjustments an employer should know about?': 'q_accommodations',\n};\n\nconst answers = row.answers || {};\nif (!row.answers) {\n  for (const [label, value] of Object.entries(row)) {\n    const key = LABELS[label];\n    if (!key) continue;\n    const values = Array.isArray(value) ? value : String(value || '').split(',').map(v => v.trim());\n    answers[key] = { textAnswers: { answers: values.filter(Boolean).map(v => ({ value: String(v) })) } };\n  }\n  // the two long-text questions and consent, which have multi-line labels\n  for (const [label, value] of Object.entries(row)) {\n    if (label.startsWith('Work history')) {\n      answers.q_work_history = { textAnswers: { answers: [{ value: String(value) }] } };\n    }\n    if (label.startsWith('I agree that Job Placement Assistant')) {\n      answers.q_consent_share_cv = { textAnswers: { answers: [{ value: String(value) }] } };\n    }\n  }\n}\n\nreturn [{ json: {\n  responseId: row.responseId || row['Timestamp'] || ('row-' + Date.now()),\n  answers,\n} }];\n"
+      },
+      "notes": "Canonical q_* answer shape; demo-mode fallback included",
+      "notesInFlow": true
+    },
+    {
+      "id": "post-/hooks/intake",
+      "name": "POST /hooks/intake",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        60
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JPA_BASE_URL }}/hooks/intake",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {}
+      },
+      "notes": "Flow A \u2192 B \u2192 C run inside the agent",
+      "notesInFlow": true
+    },
+    {
+      "id": "check-result",
+      "name": "Check result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        60
+      ],
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "\n// Fail loudly and visibly: n8n should mark the execution failed, and the\n// specialist should hear about it. The agent has already dead-lettered it.\nconst response = $json;\nconst status = response.status || 'unknown';\nif (['ok', 'duplicate', 'blocked'].includes(status)) {\n  return [{ json: { ok: true, status, response } }];\n}\nreturn [{ json: { ok: false, status, error: response.error || 'unknown failure', response } }];\n"
+      }
+    },
+    {
+      "id": "if-ok",
+      "name": "Succeeded?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        900,
+        60
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "notify-specialist",
+      "name": "Notify specialist (failure)",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1120,
+        220
+      ],
+      "parameters": {
+        "select": "channel",
+        "channelId": "={{ $env.JPA_ALERT_CHANNEL }}",
+        "text": "=Intake flow failed: {{ $json.error }}\nThe payload is in the agent's dead-letter queue; it will retry automatically.",
+        "otherOptions": {}
+      },
+      "notes": "Optional: remove if you prefer email-only alerts (the agent already drafts one).",
+      "notesInFlow": true
+    }
+  ],
+  "connections": {
+    "Intake Webhook": {
+      "main": [
+        [
+          {
+            "node": "Map form row to answers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets Trigger (form responses)": {
+      "main": [
+        [
+          {
+            "node": "Map form row to answers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Map form row to answers": {
+      "main": [
+        [
+          {
+            "node": "POST /hooks/intake",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /hooks/intake": {
+      "main": [
+        [
+          {
+            "node": "Check result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check result": {
+      "main": [
+        [
+          {
+            "node": "Succeeded?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Succeeded?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Notify specialist (failure)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "job-placement"
+    }
+  ]
+}

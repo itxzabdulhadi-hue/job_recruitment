@@ -1,0 +1,27 @@
+{
+  "responseId": "resp-demo-0001",
+  "formId": "form-demo-intake",
+  "createTime": "2026-11-27T09:14:22Z",
+  "lastSubmittedTime": "2026-11-27T09:14:22Z",
+  "respondentEmail": "amara.okafor@example.test",
+  "answers": {
+    "q_full_name": {"textAnswers": {"answers": [{"value": "Amara Okafor"}]}},
+    "q_email": {"textAnswers": {"answers": [{"value": "amara.okafor@example.test"}]}},
+    "q_phone": {"textAnswers": {"answers": [{"value": "07700 900421"}]}},
+    "q_location": {"textAnswers": {"answers": [{"value": "Leeds"}]}},
+    "q_postcode": {"textAnswers": {"answers": [{"value": "LS6 2AB"}]}},
+    "q_languages": {"textAnswers": {"answers": [{"value": "English"}, {"value": "Igbo"}]}},
+    "q_work_history": {"textAnswers": {"answers": [{"value": "Warehouse Operative | Bright Logistics | 2019-2023 | Picked and packed customer orders across a 40,000 sq ft distribution centre. Ran weekly stock control counts and reported discrepancies to the shift lead. Trained three new starters on the picking scanner system.\nCustomer Assistant | Kirkstall Stores | 2017-2019 | Served customers on the shop floor and operated the till during busy weekend shifts. Handled cash and card payments and reconciled the till at close."}]}},
+    "q_skills": {"textAnswers": {"answers": [{"value": "warehouse operations, picking, packing, stock control, customer service, Excel, health and safety"}]}},
+    "q_certifications": {"textAnswers": {"answers": [{"value": "Counterbalance forklift, First aid at work, Manual handling"}]}},
+    "q_availability": {"textAnswers": {"answers": [{"value": "Immediately"}]}},
+    "q_schedule_constraints": {"textAnswers": {"answers": [{"value": "Weekdays only"}, {"value": "Early starts (before 8am)"}]}},
+    "q_transport": {"textAnswers": {"answers": [{"value": "Bus"}, {"value": "Train"}]}},
+    "q_max_commute_minutes": {"textAnswers": {"answers": [{"value": "45"}]}},
+    "q_preferred_job_types": {"textAnswers": {"answers": [{"value": "Warehouse / logistics"}, {"value": "Customer service"}]}},
+    "q_salary_expectation": {"textAnswers": {"answers": [{"value": "24000"}]}},
+    "q_barriers": {"textAnswers": {"answers": [{"value": "Two-year career break for caring responsibilities; confident returning to work."}]}},
+    "q_accommodations": {"textAnswers": {"answers": [{"value": "Would prefer a workplace with step-free access."}]}},
+    "q_consent_share_cv": {"textAnswers": {"answers": [{"value": "Yes, I agree"}]}}
+  }
+}

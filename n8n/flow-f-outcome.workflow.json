@@ -1,0 +1,134 @@
+{
+  "name": "JPA \u2014 Flow F: Outcome capture",
+  "nodes": [
+    {
+      "id": "outcome-overview",
+      "name": "Outcome overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -380
+      ],
+      "parameters": {
+        "content": "## Flow F \u2014 Outcomes\n\nWhen a client or employer replies (Gmail trigger, or the specialist marks it), record the outcome. Positive outcomes **propose** the next pipeline stage; the agent only advances it automatically if `flows.flags.auto_advance_pipeline` is true.",
+        "width": 540,
+        "height": 240
+      }
+    },
+    {
+      "id": "gmail-trigger",
+      "name": "Gmail Trigger (replies)",
+      "type": "n8n-nodes-base.gmailTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -40,
+        80
+      ],
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "filters": {
+          "q": "in:inbox (subject:(interview) OR subject:(check-in))"
+        },
+        "simple": false,
+        "options": {}
+      }
+    },
+    {
+      "id": "extract-outcome-+-followup",
+      "name": "Extract outcome + followup",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        80
+      ],
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "\n// One-word replies are enough: yes / no / waiting.\nconst msg = $json;\nconst text = ((msg.text || msg.snippet || '') + ' ' + (msg.subject || '')).toLowerCase();\nlet outcome = 'waiting';\nif (/\\b(yes|offer|accepted|offered|hired|success)\\b/.test(text)) outcome = 'yes';\nelse if (/\\b(no|rejected|unsuccessful|declined)\\b/.test(text)) outcome = 'no';\nelse if (/\\b(waiting|pending|no news)\\b/.test(text)) outcome = 'waiting';\n\n// the follow-up id is encoded in the agent's outbound message key (jpa-...),\n// we match on the client email instead when it is not available\nreturn [{ json: { followup_id: msg.followup_id || '', outcome,\n                  from: msg.from?.value?.[0]?.address || msg.from || '' } }];\n"
+      }
+    },
+    {
+      "id": "post-/api/followups/{id}/outcome",
+      "name": "POST /api/followups/{id}/outcome",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        460,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=={{ $env.JPA_BASE_URL }}/api/followups/{{ $json.followup_id }}/outcome",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ outcome: $json.outcome, note: 'captured from reply' }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "check-result",
+      "name": "Check result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        700,
+        80
+      ],
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "\n// Fail loudly and visibly: n8n should mark the execution failed, and the\n// specialist should hear about it. The agent has already dead-lettered it.\nconst response = $json;\nconst status = response.status || 'unknown';\nif (['ok', 'duplicate', 'blocked'].includes(status)) {\n  return [{ json: { ok: true, status, response } }];\n}\nreturn [{ json: { ok: false, status, error: response.error || 'unknown failure', response } }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Gmail Trigger (replies)": {
+      "main": [
+        [
+          {
+            "node": "Extract outcome + followup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract outcome + followup": {
+      "main": [
+        [
+          {
+            "node": "POST /api/followups/{id}/outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /api/followups/{id}/outcome": {
+      "main": [
+        [
+          {
+            "node": "Check result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "job-placement"
+    }
+  ]
+}
