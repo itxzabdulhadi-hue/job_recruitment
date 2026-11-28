@@ -9,7 +9,7 @@ Endpoints
   GET  /api/health            liveness + audit-chain status
   POST /hooks/intake          Google Form submission  -> Flow A..C
   POST /api/clients           manual client create    -> Flow A..C
-  GET  /approvals/<client>    approval screen (HTML)
+  GET  /approvals/<client_id> approval screen (HTML)
   POST /api/matches/<id>/approve   -> Flow D
   POST /api/matches/<id>/decline
   POST /api/interviews             -> Flow E

@@ -130,9 +130,10 @@ tests/                154 tests: models, matching, flows, idempotency,
 - **Ops** — dead-letter queue (with replay), sheet sync status, audit-chain
   integrity.
 
-Approve/decline from the console or from the signed link in the alert email.
-Both routes hit the same write-once decision, so a double click is a no-op, not
-a second email.
+Approve/decline from the console, or from the approval link in the specialist
+alert email (`/approvals/<client_id>`). Both routes hit the same write-once
+decision, so a double click — or a stale link — is a no-op, not a second email.
+Set `PUBLIC_BASE_URL` to your HTTPS origin so those links work outside the box.
 
 ---
 

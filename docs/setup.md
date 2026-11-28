@@ -254,3 +254,46 @@ Global flags: `--data-dir DIR`, `--live`, `--log-level DEBUG`.
 | Form submissions not arriving | Forms has no webhook | use the Sheets trigger or Apps Script → `POST /hooks/intake` |
 | Console shows a dead letter | a real failure | read the error in the Ops tab, fix the cause, click **Replay queue** |
 | `xhtml2pdf … falling back to reportlab` | an unsupported CSS property | harmless; simplify the template CSS if the layout differs |
+
+---
+
+## 7. Console and HTTP surface
+
+`python -m app.cli serve` exposes a small, framework-free HTTP server
+(`app/server/web.py`). Every capability the CLI has is also reachable here, which
+is what lets n8n, Apps Script or a cron container drive the agent.
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/` | specialist dashboard (needs-action, clients, matches, ops) |
+| GET | `/api/state` | the same data as JSON (dashboard, report, clients, matches, tasks, DLQ) |
+| GET | `/api/health` | liveness + `audit_chain_valid` + counters |
+| GET | `/api/audit` | recent audit records |
+| GET | `/api/sheets` | last projection result per tab |
+| GET | `/approvals/<client_id>` | approval screen: every pending match with score breakdown |
+| GET | `/files/<path>` | serve a generated CV PDF (path-confined to `data_dir`) |
+| POST | `/hooks/intake` | Google Form submission → Flows A–C |
+| POST | `/api/clients` | manual client creation → Flows A–C |
+| POST | `/api/matches/<id>/approve` | human decision → Flow D |
+| POST | `/api/matches/<id>/decline` | human decision, logged |
+| POST | `/api/interviews` | request an interview → Flow E |
+| POST | `/api/interviews/<id>/complete` | outcome + start Flow F |
+| POST | `/api/followups/<id>/outcome` | record a check-in answer |
+| POST | `/api/daily` | run the scheduled sweep (matching + follow-ups + sheets) |
+| POST | `/api/dlq/replay` | retry dead-lettered payloads |
+
+Bodies are JSON, capped at 2 MB, and responses are `Cache-Control: no-store`
+(the state changes constantly). `POST /hooks/intake` is safe to retry: the second
+call returns `{"status": "duplicate"}` and touches nothing.
+
+```bash
+curl -s localhost:8080/api/health | python -m json.tool
+curl -s -X POST localhost:8080/hooks/intake \
+     -H 'Content-Type: application/json' \
+     --data @tests/fixtures/form_submission.json | python -m json.tool
+```
+
+> ⚠ The webhook has no authentication — it is designed to sit behind a tunnel or
+> reverse proxy that terminates TLS and enforces a shared secret or IP allowlist.
+> Do not expose port 8080 directly to the internet: `/api/state` contains client
+> PII and `/files/` serves CVs.
