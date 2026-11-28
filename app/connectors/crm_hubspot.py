@@ -222,6 +222,9 @@ class HubSpotCRM(CRMConnector):  # type: ignore[misc]
                                     f"@ {match.employer_name}")
         return saved
 
+    def delete_match(self, match_id: str) -> bool:
+        return self.mirror.delete_match(match_id)
+
     def get_match(self, match_id: str) -> Match | None:
         return self.mirror.get_match(match_id)
 

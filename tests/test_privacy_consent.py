@@ -18,6 +18,23 @@ def _client(ctx, *, consent: bool, barriers: str = "", **over) -> Client:
     return ctx.crm.upsert_client(c)
 
 
+def _match_for(ctx, client):
+    """A match that already exists — e.g. created before consent was withdrawn.
+
+    Matching itself now refuses a non-consenting client (see
+    TestMatchingConsentGate), so the gate has to be exercised on a row that is
+    already in the CRM: that is exactly the withdrawal case in the wild.
+    """
+    from app.core.models import Match
+    return ctx.crm.save_match(Match(
+        match_id="m_existing_consent_case", client_id=client.client_id,
+        client_code=client.client_code, client_name=client.full_name,
+        job_id="job_x", job_title="Warehouse Operative",
+        employer_name="Bright Logistics", score=80.0, band="strong",
+        status="recommended", reasons=["fixture"], gaps=[],
+        scored_at="2026-11-28T00:00:00Z"))
+
+
 class TestConsentGate:
     def test_gmail_connector_refuses_employer_mail_without_approval_token(self, ctx):
         from app.connectors.mail import Gmail
@@ -28,8 +45,7 @@ class TestConsentGate:
 
     def test_outreach_refused_without_consent(self, orch, ctx):
         client = _client(ctx, consent=False)
-        orch.matching.run({"client_id": client.client_id, "reason": "t", "run_key": "a"})
-        match = ctx.crm.list_matches(client.client_id)[0]
+        match = _match_for(ctx, client)
         ctx.state.record_decision(match.match_id, "approved", "tester")
         match.status = "approved"
         ctx.crm.save_match(match)
@@ -42,8 +58,7 @@ class TestConsentGate:
 
     def test_approve_match_refuses_without_consent(self, orch, ctx):
         client = _client(ctx, consent=False)
-        orch.matching.run({"client_id": client.client_id, "reason": "t", "run_key": "a"})
-        match = ctx.crm.list_matches(client.client_id)[0]
+        match = _match_for(ctx, client)
         result = orch.approve_match(match.match_id)
         assert result["status"] == "blocked"
         assert result["reason"] == "consent_missing"

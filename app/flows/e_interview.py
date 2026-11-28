@@ -3,7 +3,9 @@
 Trigger: `interview.requested` (employer replied, or the specialist asks for one).
 
 Steps:
-  1. validate the requested slot (future, inside the specialist's working window)
+  0. refuse unless the match carries a recorded human approval — the agent may
+     not put a candidate in front of an employer on its own
+  1. validate the requested slot (must be in the future)
   2. create a Calendar event with `conferenceData: hangoutsMeet` -> Google mints
      the Meet link in the same call
   3. invite client + employer + specialist
@@ -24,13 +26,39 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.core.context import AppContext
-from app.core.errors import NotFound, ValidationError
+from app.core.errors import Blocked, ConsentError, NotFound, ValidationError
 from app.core.models import Interview, Match, now_iso, stable_hash
 from app.flows.base import FlowResult, FlowRuntime, flow_enabled
 from app.flows.sheets_sync import SheetsProjector
 
 log = logging.getLogger("jpa.flow.e")
 FLOW = "E_interview"
+
+
+def _resolve_timezone(name: str, mode: str) -> tuple[ZoneInfo, str]:
+    """ZoneInfo, with a graceful fallback for slim images without tzdata.
+
+    Scheduling an interview must not fail because the container ships no IANA
+    database. In live mode the real zone is required (times go into Google
+    Calendar); in demo mode a fixed UTC offset is enough to produce a
+    deterministic calendar entry and Meet link.
+    """
+    try:
+        return ZoneInfo(name), "iana"
+    except Exception:  # noqa: BLE001 - ZoneInfoNotFoundError or a tzdata import error
+        if mode == "live":
+            raise
+        log.warning("timezone database unavailable for %r — falling back to UTC "
+                    "(demo mode)", name)
+        return ZoneInfo("UTC") if _has_utc() else timezone.utc, "utc-fallback"  # type: ignore[return-value]
+
+
+def _has_utc() -> bool:
+    try:
+        ZoneInfo("UTC")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 class InterviewFlow:
@@ -57,7 +85,8 @@ class InterviewFlow:
     def _execute(self, run_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         counters: dict[str, Any] = {"steps": []}
         tz_name = str(self.ctx.cfg.get("app.timezone", "Europe/London"))
-        tz = ZoneInfo(tz_name)
+        tz, tz_source = _resolve_timezone(tz_name, self.ctx.mode)
+        counters["timezone"] = {"name": tz_name, "source": tz_source}
         match = self.ctx.crm.get_match(payload["match_id"])
         if not match:
             raise NotFound(f"match {payload['match_id']} not found")
@@ -66,8 +95,37 @@ class InterviewFlow:
             raise NotFound(f"client {match.client_id} not found")
         job = self.ctx.crm.get_job(match.job_id)
 
+        # -- 0. human approval + consent (gate, not a step) -----------------
+        # An interview puts the candidate in front of an employer, so it needs the
+        # same evidence as outreach: a recorded approval that the agent cannot
+        # create for itself, and consent to share the CV on file.
+        decision = self.ctx.state.decision_for(match.match_id)
+        if not decision or decision.get("decision") != "approved":
+            self.ctx.state.add_task(
+                kind="interview_unapproved",
+                title=f"Interview requested for an unapproved match ({client.full_name})",
+                detail=("Approve the match before an interview is booked: "
+                        f"{match.job_title} at {match.employer_name}."),
+                subject_ref=match.match_id,
+                dedupe_key=f"interview_unapproved:{match.match_id}")
+            raise Blocked("match_not_approved", detail={"match_id": match.match_id})
+        if self.ctx.cfg.get("privacy.require_consent_before_sharing", True) \
+                and not client.consent_share_cv:
+            self.ctx.state.add_task(
+                kind="consent_blocked",
+                title=f"Cannot book an interview — consent missing ({client.full_name})",
+                detail="Get written consent to share the CV, then request the interview again.",
+                subject_ref=match.match_id,
+                dedupe_key=f"consent_blocked:{match.match_id}")
+            raise ConsentError(
+                f"client {client.client_code} has not consented to CV sharing — "
+                f"interview not scheduled")
+
         # -- 1. slot -------------------------------------------------------
         starts = self._resolve_slot(payload.get("starts_at"), tz)
+        if starts <= datetime.now(tz):
+            raise ValidationError(
+                f"interview slot is in the past: {starts.isoformat(timespec='minutes')}")
         duration = int(self.ctx.cfg.get("google.calendar.interview_duration_minutes", 45))
         buffer_min = int(self.ctx.cfg.get("google.calendar.buffer_minutes", 15))
         ends = starts + timedelta(minutes=duration)
@@ -142,7 +200,10 @@ class InterviewFlow:
                             to=o.to, subject=o.subject, body=o.body, draft=False,
                             message_key=o.message_key),
                         entity="interview", entity_id=interview.interview_id)
-                    sent_to.append(f"{kind}:{res.get('status')}")
+                    status = res.get("status", "unknown")
+                    if res.get("draft"):
+                        status = f"drafted ({status})"
+                    sent_to.append(f"{kind}:{status}")
                 except Exception as exc:  # noqa: BLE001 - a mail failure must not lose the event
                     log.warning("confirmation to %s failed: %s", kind, exc)
                     self.ctx.state.add_task(
@@ -174,8 +235,27 @@ class InterviewFlow:
         if client.pipeline_stage not in {"placed", "interview_complete"}:
             self.ctx.crm.update_client(client.client_id,
                                        {"pipeline_stage": "interview_scheduled"})
-        match.status = "shared"
-        self.ctx.crm.save_match(match)
+        # Do not fake the fact "CV shared". There are two different situations and
+        # only one of them is a share:
+        #   * Flow D already submitted/drafted the CV for this match -> approved
+        #   * no outreach exists at all -> leave the status alone and tell the
+        #     specialist, because an interview without a submission is a gap.
+        submitted = {o.status for o in self.ctx.crm.list_outreach(match.match_id)}
+        if submitted & {"sent", "drafted"}:
+            match.status = "shared"
+            self.ctx.crm.save_match(match)
+        else:
+            self.ctx.audit.record("interview.cv_not_sent", entity="match",
+                                  entity_id=match.match_id,
+                                  detail={"outreach_statuses": sorted(submitted),
+                                          "confirmations": counters.get("confirmations", [])})
+            self.ctx.state.add_task(
+                kind="cv_not_submitted",
+                title=f"Interview booked but no CV submission on record ({client.full_name})",
+                detail=(f"{match.job_title} at {match.employer_name}: no employer outreach "
+                        "was recorded before the interview was requested."),
+                subject_ref=match.match_id,
+                dedupe_key=f"cv_not_submitted:{match.match_id}")
         self.ctx.crm.log_event({
             "entity": "interview", "entity_id": interview.interview_id,
             "action": "interview_scheduled", "run_id": run_id,

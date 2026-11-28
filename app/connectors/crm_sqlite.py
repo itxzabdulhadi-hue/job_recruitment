@@ -197,7 +197,17 @@ class SqliteCRM:
         return [Employer(**json.loads(r["data"])) for r in self._q("SELECT data FROM employers")]
 
     def upsert_job(self, job: Job) -> Job:
-        rows = self._q("SELECT data FROM jobs WHERE dedupe_fingerprint=?", (job.dedupe_fingerprint,))
+        rows = self._q("SELECT data FROM jobs WHERE dedupe_fingerprint=?",
+                       (job.dedupe_fingerprint,))
+        if not rows and job.job_identity:
+            # A vacancy whose title was reworded gets a new fingerprint (and so a
+            # new job_id), but it is still the same vacancy. Find it on the
+            # semantic identity so a provider-side edit updates the existing row
+            # instead of inserting a second job — and therefore a second match for
+            # the same client on the next daily sweep.
+            rows = self._q(
+                "SELECT data FROM jobs WHERE json_extract(data,'$.job_identity')=?",
+                (job.job_identity,))
         if rows:
             existing = json.loads(rows[0]["data"])
             # merge multi-source provenance instead of duplicating the vacancy
@@ -206,11 +216,25 @@ class SqliteCRM:
             existing["sources"] = srcs
             existing["source_ids"] = ids
             existing["seen_at"] = now_iso()
-            for k in ("salary_min", "salary_max", "description", "url", "posted_at"):
+            # keep the identity of the first sighting: job_id and the fingerprint
+            # that the matches table is already keyed on
+            for k in ("job_id", "dedupe_fingerprint"):
+                existing[k] = existing.get(k) or getattr(job, k, None)
+            # refresh the fields a provider can legitimately change
+            for k in ("title", "normalized_title", "url", "salary_min", "salary_max",
+                      "contract_type", "posted_at", "lat", "lon"):
+                if getattr(job, k, None) not in (None, "", []):
+                    existing[k] = getattr(job, k)
+            # descriptions get re-written by providers (bonus offers, closing
+            # dates); take the fresh copy when it is substantive
+            if getattr(job, "description", "") and \
+                    str(job.description).strip() != str(existing.get("description") or "").strip():
+                existing["description"] = job.description
+            for k in ("location_city", "postcode"):
                 if not existing.get(k) and getattr(job, k, None):
                     existing[k] = getattr(job, k)
             self._x("UPDATE jobs SET data=?, updated_at=? WHERE dedupe_fingerprint=?",
-                    (_dumps(existing), now_iso(), job.dedupe_fingerprint))
+                    (_dumps(existing), now_iso(), existing["dedupe_fingerprint"]))
             return Job(**existing)
         self._x(
             "INSERT INTO jobs(job_id,dedupe_fingerprint,data,created_at,updated_at) VALUES(?,?,?,?,?)",
@@ -264,6 +288,16 @@ class SqliteCRM:
         else:
             rows = self._q("SELECT data FROM matches ORDER BY scored_at DESC")
         return [self._match_from(json.loads(r["data"])) for r in rows]
+
+    def delete_match(self, match_id: str) -> bool:
+        """Remove a match row. Used only to collapse *exact* duplicates that were
+        created before job identity was stabilised; a match carrying a human
+        decision or outreach is never deleted (asserted by the caller)."""
+        before = self._q("SELECT match_id FROM matches WHERE match_id=?", (match_id,))
+        if not before:
+            return False
+        self._x("DELETE FROM matches WHERE match_id=?", (match_id,))
+        return True
 
     # ------------------------------------------------------------- outreach
     def save_outreach(self, outreach: Outreach) -> Outreach:

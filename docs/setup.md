@@ -58,7 +58,7 @@ curl -s -X POST localhost:8080/hooks/intake \
 Run the suite:
 
 ```bash
-pytest                    # 154 tests, ~6 s
+pytest                    # 179 tests, ~8 s
 ```
 
 ---

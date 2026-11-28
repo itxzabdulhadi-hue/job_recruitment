@@ -176,3 +176,57 @@ Weights must sum to 1.0 — `app/core/config.py::validate` refuses to load
 otherwise. After changing weights, run
 `python -m app.cli match --client <ref>` and compare the digest before letting the
 daily run use them.
+
+---
+
+## 8. Vacancy identity (why a daily rerun cannot duplicate a match)
+
+A match is keyed on `(client_id, job_id)`, so the whole idempotency story rests on
+`job_id` being **stable for the same vacancy across runs**.
+
+```
+job_id            = "job_" + job_fingerprint[:10]
+job_fingerprint   = sha256(employer | title_identity(title) | city)[:16]
+job_identity      = employer | title_identity(title) | city        (stored, searchable)
+```
+
+`title_identity()` is what makes this survive a marketplace editing a live
+posting. It drops brackets, dashes/commas, `ref`/seniority noise and marketing
+phrases (`Immediate Start`, `Urgently`, `Full Time`, …), then **sorts the
+remaining tokens**:
+
+| Day 1 | Day 2 (provider edit) | Same identity? |
+|---|---|---|
+| Warehouse Operative (Nights) | Nights Warehouse Operative | ✅ yes |
+| Warehouse Operative | Warehouse Operative – Immediate Start | ✅ yes |
+| Care Assistant | Senior Care Assistant | ✅ yes |
+| Cleaner | Cleaner (Nights) | ✅ merges — the suffix is decoration |
+| Cleaner | Night Cleaner | ❌ no — a different shift pattern |
+| Reach Truck Driver | Forklift Driver | ❌ no — a different job family |
+
+These are not cosmetic rules; each consequence was a real defect:
+
+- With the old order-sensitive key, renaming a vacancy produced a **second match
+  for the same client and job** on the next sweep (reproduced: 1 → 2).
+- `upsert_job` therefore also looks the vacancy up on `job_identity`, so a
+  re-worded posting **updates** the existing job row (keeping the first `job_id`)
+  instead of inserting a new one. Regression tests:
+  `test_smoke_regressions.py::TestJobUpsertIsStableAcrossDays`.
+- `titles_merge()` is the conservative fallback used only when collapsing
+  historical duplicate rows: an exact token match, a multi-word core differing by
+  shift words only, or ≥0.90 string similarity with a shared token. It refuses
+  `Cleaner` vs `Night Cleaner` on purpose — over-merging would hide a genuine
+  second vacancy.
+
+Shift words are **kept** in the identity because "Night Cleaner" is a different
+job to someone who cannot work nights; only decorations are ignored.
+
+### Consent is part of eligibility
+
+Flow C matches only clients with `consent_share_cv == True` when
+`privacy.require_consent_before_sharing` is set. Matching is the preparation for
+sharing a CV, and scoring a non-consenting client achieved two bad things at once:
+rows the specialist could never act on, and a match table that grew between sweeps
+(the reported `8 → 14`). Skipped clients are audited
+(`matching.skipped_no_consent`) and get one `consent_missing` task. Their existing
+matches are left alone — a withdrawn consent does not erase history.

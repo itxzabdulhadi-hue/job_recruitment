@@ -139,12 +139,18 @@ def run_smoke(data_dir: str | Path | None = None, *, verbose: bool = True,
                              str(counters_d.get("employer_outreach"))))
         checks.append(_check("Client shortlist emailed", counters_d.get("client_outreach") == "sent"))
         checks.append(_check("Follow-up reminder scheduled", bool(counters_d.get("followup_due"))))
-        # 4c. consent gate: a client without consent must be refused in code
+        # 4c. consent gate: a client whose consent was withdrawn must be refused in
+        # code. The fixture is a consented client that we then withdraw consent
+        # from — which is the real sequence: a match exists first, consent lapses
+        # later. Creating a non-consenting client and *matching* it would now be
+        # refused by Flow C's own gate (tested separately), so it could not
+        # exercise the outreach gate at all.
         other = Client.from_dict({**client.to_dict(), "client_id": "cl_noconsent_demo",
                                   "client_code": "JP-NC-9999",
                                   "dedupe_key": "email:noconsent@example.test",
                                   "email": "noconsent@example.test",
-                                  "consent_share_cv": False, "consent_at": ""})
+                                  "consent_share_cv": True,
+                                  "consent_at": client.consent_at or "2026-11-01T09:00:00Z"})
         ctx.crm.upsert_client(other)
         noconsent_match = ctx.crm.save_match(Match(
             match_id="m_noconsent_demo", client_id=other.client_id,
@@ -153,6 +159,7 @@ def run_smoke(data_dir: str | Path | None = None, *, verbose: bool = True,
             employer_name=target.employer_name, score=90.0, band="excellent",
             status="approved", reasons=["test fixture"], gaps=[], scored_at="2026-11-28T00:00:00Z"))
         ctx.state.record_decision(noconsent_match.match_id, "approved", "test")
+        ctx.crm.update_client(other.client_id, {"consent_share_cv": False, "consent_at": ""})
         consent_gate = orch.outreach.run({"match_id": noconsent_match.match_id,
                                           "force": True}).as_dict()
         checks.append(_check("Consent gate refuses outreach without consent",
@@ -166,22 +173,47 @@ def run_smoke(data_dir: str | Path | None = None, *, verbose: bool = True,
     # =====================================================================
     _h("STEP 5 — Flow E: interview with Meet link", verbose)
     iv_result: dict[str, Any] = {}
-    if target is not None:
+    if target is None:
+        # never skip assertions silently: a missing pre-condition is a failure
+        for label in ("Interview blocked for an unapproved match", "Interview scheduled",
+                      "Meet link generated", "Confirmations sent", "Reminders scheduled"):
+            checks.append(_check(label, False, "no match was available in step 4"))
+    else:
+        # 5a. an interview must not be bookable without a recorded human approval
+        unapproved = [m for m in matches if m.match_id != target.match_id][:1]
+        if unapproved:
+            gate = orch.request_interview(unapproved[0].match_id,
+                                          starts_at="2026-12-03 10:30")
+            checks.append(_check("Interview blocked for an unapproved match",
+                                 gate.get("status") == "blocked",
+                                 f"{gate.get('status')}: {gate.get('counters', {}).get('blocked')}"))
         iv_result = orch.request_interview(target.match_id, starts_at="2026-12-03 10:30",
                                            employer_email="hiring@brightlogistics.test")
         counters_e = iv_result.get("counters", {})
-        checks.append(_check("Interview scheduled", iv_result.get("status") == "ok"))
+        checks.append(_check("Interview scheduled", iv_result.get("status") == "ok",
+                             str(iv_result.get("error") or "")))
         checks.append(_check("Meet link generated",
-                             str(counters_e.get("meet_link", "")).startswith("https://meet.google.com")))
-        checks.append(_check("Confirmations sent", bool(counters_e.get("confirmations")),
+                             str(counters_e.get("meet_link", "")).startswith("https://meet.google.com"),
+                             str(counters_e.get("meet_link", ""))))
+        checks.append(_check("Confirmations sent",
+                             len(counters_e.get("confirmations", [])) >= 2,
                              str(counters_e.get("confirmations"))))
-        checks.append(_check("Reminders scheduled", bool(counters_e.get("reminders_scheduled"))))
+        checks.append(_check("Reminders scheduled", bool(counters_e.get("reminders_scheduled")),
+                             str(counters_e.get("reminders_scheduled"))))
+        checks.append(_check("Interview persisted with a calendar event",
+                             bool(counters_e.get("interview_id") and counters_e.get("calendar_event_id"))))
         if verbose:
             print(f"       meet: {counters_e.get('meet_link')}")
             print(f"       interview id: {counters_e.get('interview_id')}")
+            print(f"       confirmations: {counters_e.get('confirmations')}")
 
     # =====================================================================
     _h("STEP 6 — Flow F: follow-up + outcomes", verbose)
+    if not iv_result.get("counters", {}).get("interview_id"):
+        for label in ("Post-interview chain scheduled",
+                      "Pipeline advanced only with human confirmation or flag",
+                      "Daily sweep sent due follow-ups", "Outcome report regenerated"):
+            checks.append(_check(label, False, "no interview was scheduled in step 5"))
     if iv_result.get("counters", {}).get("interview_id"):
         completed = orch.complete_interview(iv_result["counters"]["interview_id"],
                                             outcome="yes", note="Employer moving to offer")
@@ -231,10 +263,41 @@ def run_smoke(data_dir: str | Path | None = None, *, verbose: bool = True,
     checks.append(_check("Match count unchanged", before["matches"] == after_replay["matches"]))
     checks.append(_check("Outreach count unchanged", before["outreach"] == after_replay["outreach"]))
 
-    orch.daily_run(as_of="2026-12-05")                      # replay the scheduler
-    checks.append(_check("Daily re-run does not duplicate matches",
+    # replay the scheduler on the *same* day: the idempotency key must absorb it
+    same_day = orch.daily_run(as_of="2026-12-05")
+    checks.append(_check("Daily re-run (same day) is deduped",
                          len(ctx.crm.list_matches()) == after_replay["matches"],
-                         f"{after_replay['matches']} -> {len(ctx.crm.list_matches())}"))
+                         f"{after_replay['matches']} -> {len(ctx.crm.list_matches())}, "
+                         f"status={same_day['matching'].get('status')}"))
+
+    # ...and on a *later* day: a genuinely new run must still not add a second row
+    # for a vacancy the client already has a match on. This is the check that used
+    # to fail (8 -> 14) because a second client was swept into matching.
+    before_next_day = len(ctx.crm.list_matches())
+    next_day = orch.daily_run(as_of="2026-12-06")
+    after_next_day = len(ctx.crm.list_matches())
+    checks.append(_check("Daily run on a new day adds no duplicate matches",
+                         after_next_day == before_next_day,
+                         f"{before_next_day} -> {after_next_day} "
+                         f"(new={next_day['matching']['counters'].get('total_new_matches')})"))
+
+    # no client may hold two match rows for the same vacancy under different ids
+    jobs_by_id = {j.job_id: j for j in ctx.crm.list_jobs()}
+    pairs: list[tuple[str, str]] = []
+    for m in ctx.crm.list_matches():
+        job = jobs_by_id.get(m.job_id)
+        pairs.append((m.client_id, job.job_identity if job and job.job_identity else m.job_id))
+    checks.append(_check("No duplicate client/job match pairs",
+                         len(pairs) == len(set(pairs)),
+                         f"{len(pairs)} matches, {len(set(pairs))} distinct client/job pairs"))
+
+    sweep = next_day["matching"]["counters"]
+    matched_clients = {p["client_id"] for p in sweep.get("per_client", [])}
+    skipped_clients = {s["client_id"] for s in sweep.get("skipped_no_consent", [])}
+    checks.append(_check("Non-consenting clients are excluded from matching",
+                         other.client_id in skipped_clients and
+                         other.client_id not in matched_clients,
+                         f"matched={sorted(matched_clients)} skipped={sorted(skipped_clients)}"))
 
     # variant submission: same person, new response id
     variant = json.loads(json.dumps(submission))

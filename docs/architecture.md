@@ -147,8 +147,8 @@ sequenceDiagram
     D->>M: employer DRAFT w/ CV + client shortlist SENT
     D->>CRM: follow-up due in N days
 
-    H->>E: interview requested
-    E->>E: Calendar event + Meet conference
+    H->>E: interview requested  ⚠ gates: recorded approval → consent
+    E->>E: Calendar event + Meet conference (UTC fallback if no tzdata, demo only)
     E->>M: 3 confirmations + 24h/2h reminders
     E->>CRM: interview + stage = interview_scheduled
 

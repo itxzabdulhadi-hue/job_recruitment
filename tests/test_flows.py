@@ -269,6 +269,7 @@ class TestFlowEInterview:
     def test_bad_slot_is_rejected_cleanly(self, orch, ctx, client):
         orch.matching.run({"client_id": client.client_id, "reason": "test", "run_key": "m"})
         match = ctx.crm.list_matches(client.client_id)[0]
+        orch.approve_match(match.match_id)      # approval is a precondition for E
         result = orch.request_interview(match.match_id, starts_at="next tuesday-ish")
         assert result["status"] == "failed"
         assert "unparseable" in result["error"]

@@ -127,9 +127,10 @@ class AirtableCRM(CRMConnector):  # type: ignore[misc]
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._api_key}"}
 
-    def _req(self, method: str, table_key: str, **kw: Any) -> dict[str, Any]:
+    def _req(self, method: str, table_key: str, *, url_suffix: str = "",
+             **kw: Any) -> dict[str, Any]:
         fn: Callable[..., dict[str, Any]] = getattr(self.http, method)
-        return fn(self._url(table_key), headers=self._headers(), **kw)
+        return fn(self._url(table_key) + url_suffix, headers=self._headers(), **kw)
 
     def _list_all(self, table_key: str, formula: str | None = None) -> list[dict[str, Any]]:
         records: list[dict[str, Any]] = []
@@ -276,12 +277,21 @@ class AirtableCRM(CRMConnector):  # type: ignore[misc]
 
     def upsert_job(self, job: Job) -> Job:
         existing = self._find("jobs", job.dedupe_fingerprint)
+        if not existing:
+            # a reworded title changes the fingerprint but not the vacancy: look
+            # it up on the stable job_id so we update instead of duplicating
+            escaped = job.job_id.replace("'", "\\'")
+            records = self._list_all("jobs", formula=f"{{Job ID}}='{escaped}'")
+            existing = records[0] if records else None
         if existing:
             current = self._from_record("jobs", existing)
             sources = sorted(set(_text_to_list(current.get("sources"))) | set(job.sources or [job.source]))
-            merged = {**current, **job.to_dict(), "sources": sources}
+            # first-sighting identity wins; provider-editable fields refresh
+            merged = {**current, **job.to_dict(), "sources": sources,
+                      "job_id": current.get("job_id") or job.job_id,
+                      "dedupe_fingerprint": current.get("dedupe_fingerprint") or job.dedupe_fingerprint}
             self._update("jobs", existing["id"], merged)
-            return Job(**{**job.to_dict(), "sources": sources})
+            return Job(**{**merged, "sources": sources})
         self._insert("jobs", job.to_dict())
         return job
 
@@ -346,6 +356,15 @@ class AirtableCRM(CRMConnector):  # type: ignore[misc]
         if client_id:
             formula = f"{{Client ID}}='{client_id.replace(chr(39), chr(92) + chr(39))}'"
         return [self._match(r) for r in self._list_all("matches", formula)]
+
+    def delete_match(self, match_id: str) -> bool:
+        escaped = match_id.replace("'", "\\'")
+        records = self._list_all("matches", formula=f"{{Match ID}}='{escaped}'")
+        if not records:
+            return False
+        for rec in records:
+            self._req("delete", "matches", url_suffix=f"/{rec['id']}")
+        return True
 
     # --------------------------------------------------------------- outreach
     def save_outreach(self, outreach: Outreach) -> Outreach:

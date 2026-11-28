@@ -2,7 +2,7 @@
 
 Two layers:
 
-1. **Automated suite** — 154 tests, ~6 s, no credentials, no network.
+1. **Automated suite** — 179 tests, ~8 s, no credentials, no network.
 2. **End-to-end script** — `python -m app.cli smoke`, which walks one client from
    form submission to 90-day follow-up and asserts the spec's success criteria.
 
@@ -50,7 +50,8 @@ runtime/smoke/
 | `test_resilience.py` | 17 | retry/backoff policy, dead letters, replay, audit tamper detection, config validation |
 | `test_connectors.py` | 21 | real Adzuna/Jooble response shapes, form spec, Sheets write guard, mail attachments, HTTP status mapping |
 | `test_api_server.py` | 11 | HTTP webhook, approvals, interviews, daily, DLQ, 404/400 handling |
-| **total** | **154** | |
+| `test_smoke_regressions.py` | 25 | vacancy identity across daily runs, matching consent gate, no duplicate client/job pairs, interview approval gate, tz-less demo mode, honest `shared` status |
+| **total** | **179** | |
 
 ---
 
@@ -134,7 +135,12 @@ for Amara Okafor, Leeds, consented).
 | Audit chain | `verify_chain()` valid over all entries |
 | Key actions present | `cv.generated`, `matching.match_created`, `approval.match_approved` |
 
-**Pass criterion:** 38/38 checks. Current status: **38/38**.
+**Pass criterion:** 43/43 checks. Current status: **43/43**.
+
+The harness fails (never skips) when a pre-condition is missing: if no interview is
+scheduled, Flow E *and* Flow F emit failing checks rather than silently dropping
+them. Step 7 additionally asserts that a sweep on a **later** day adds no duplicate
+`(client, job)` pair and that non-consenting clients are excluded from matching.
 
 ---
 
@@ -180,8 +186,8 @@ Before going live with real credentials:
 - [ ] Confirm the client's consent line is printed on the CV
 - [ ] Confirm the response Sheet is *not* publicly shared (it contains PII)
 - [ ] `python -m app.cli audit --tail 5` → `chain_valid: true`
-- [ ] `pytest` → 154 passed
-- [ ] `python -m app.cli smoke` → 38/38
+- [ ] `pytest` → 179 passed
+- [ ] `python -m app.cli smoke` → 43/43
 
 ---
 

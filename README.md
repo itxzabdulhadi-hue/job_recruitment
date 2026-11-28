@@ -38,7 +38,7 @@ pip install -r requirements.txt
 
 python -m app.cli smoke      # full end-to-end demo: intake → 90-day follow-up
 python -m app.cli serve      # http://localhost:8080  (specialist console)
-pytest                       # 154 tests, ~6 s
+pytest                       # 179 tests, ~8 s
 ```
 
 `smoke` writes real artefacts to `runtime/smoke/`: open the CV PDF in
@@ -113,7 +113,7 @@ docs/                 architecture · intake form spec · CRM model · CV pipeli
                       job API schema · matching logic · errors & audit ·
                       test plan · setup & credentials · config reference
 n8n/                  5 importable workflows + native-node mapping
-tests/                154 tests: models, matching, flows, idempotency,
+tests/                179 tests: models, matching, flows, idempotency,
                       consent, resilience, connectors, HTTP API
 ```
 

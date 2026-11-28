@@ -417,6 +417,11 @@ class Job:
     required_languages: list[str] = field(default_factory=list)
     posted_at: str = ""
     dedupe_fingerprint: str = ""
+    # Cross-run identity: employer|order-insensitive-title|city. The fingerprint
+    # above is a hash of the same parts, so a provider re-wording the title changes
+    # both — this key is what `upsert_job` searches on to recognise the vacancy it
+    # already stores instead of inserting a second row (and a second match).
+    job_identity: str = ""
     seen_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:

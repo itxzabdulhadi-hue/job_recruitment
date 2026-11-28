@@ -354,8 +354,84 @@ def city_from_any(value: str) -> str:
     return parts[0] if parts else v
 
 
+# Words that decorate a posting rather than describe the work. They must not be
+# part of vacancy identity, because marketplaces add and remove them freely.
+IDENTITY_NOISE = re.compile(
+    r"\b(immediate start|starting immediately|start asap|asap|urgently|urgent|"
+    r"new|now hiring|hiring now|apply now|great opportunity|excellent opportunity|"
+    r"full time|full-time|part time|part-time|flexible|ongoing|permanent|"
+    r"temporary|temp|contract)\b", re.I)
+
+
+SHIFT_TOKENS = ("night", "early", "late", "weekend", "sunday", "evening", "morning")
+
+
+def title_identity(value: str | None) -> str:
+    """Order-insensitive title key: 'Nights Warehouse Operative' == 'Warehouse Operative (Nights)'.
+
+    Marketplaces reword titles between runs ("Warehouse Operative (Nights)" ->
+    "Nights Warehouse Operative - Immediate Start"). `title_key` dropped bracketed
+    and dashed noise, but word *order* still changed the hash — and so did
+    marketing wording such as "Immediate Start". Either produced a new job id, and
+    therefore a second match against the same vacancy on the next daily sweep.
+
+    Here the brackets are *unwrapped* rather than discarded (so a shift word moves
+    into the token set instead of vanishing), seniority/ref noise is stripped as
+    before, marketing phrases are dropped, and the remaining tokens are sorted.
+    """
+    v = normalize_text(value)
+    v = re.sub(r"[\(\)\[\]]", " ", v)                      # unwrap (Nights) / [Nights]
+    v = re.sub(r"[-–|/,]", " ", v)                            # dashes/commas are decoration
+    v = re.sub(r"\b(m/f/d|h/f|ref|job id)\b", " ", v)
+    v = re.sub(r"\b(senior|sr|junior|jr|lead|trainee|apprentice)\b", " ", v)
+    v = IDENTITY_NOISE.sub(" ", v)
+    return " ".join(sorted(v.split()))
+
+
+def _title_variants(value: str | None) -> set[str]:
+    """Every defensible reading of a title, used when merging across days."""
+    raw = str(value or "")
+    variants = {title_identity(raw)}
+    # keep the pre-change reading too, so a row written by an older build is found
+    variants.add(" ".join(sorted(title_key(raw).split())))
+    return {v for v in variants if v}
+
+
+def titles_merge(a: str | None, b: str | None) -> bool:
+    """True when two titles plausibly name the same vacancy after provider edits.
+
+    Deliberately conservative: an exact token match, a multi-word core plus only
+    shift-word differences ('warehouse operative' vs 'nights warehouse operative'),
+    or a near-identical string. 'Cleaner' and 'Night Cleaner' stay distinct — a
+    single generic word plus a shift is a different shift pattern, not a typo.
+    """
+    for x in _title_variants(a):
+        for y in _title_variants(b):
+            if x == y:
+                return True
+            tx, ty = set(x.split()), set(y.split())
+            core = tx & ty
+            if len(core) >= 2 and (tx ^ ty) <= set(SHIFT_TOKENS):
+                return True
+            if core and difflib.SequenceMatcher(None, x, y).ratio() >= 0.90:
+                return True
+    return False
+
+
 def job_fingerprint(employer: str, title: str, city: str) -> str:
-    return stable_hash(employer, title_key(title), city, length=16)
+    """Stable vacancy identity: employer + order-insensitive title + city.
+
+    Must not depend on anything a marketplace edits freely (description, url,
+    posting date, salary, title decoration). Changing this function changes every
+    job_id, so it is covered by an explicit regression test.
+    """
+    return stable_hash(employer, title_identity(title), city, length=16)
+
+
+def job_identity(employer: str, title: str, city: str) -> str:
+    """Cross-run lookup key stored on the Job, so a later run can find the row
+    again even when the provider re-worded the title (see `upsert_job`)."""
+    return f"{normalize_text(employer)}|{title_identity(title)}|{normalize_text(city)}"
 
 
 def _job_id(fingerprint: str) -> str:
@@ -500,6 +576,8 @@ def to_job(normalized: dict[str, Any]) -> Job:
         required_languages=["english"] if re.search(r"\benglish\b", text, re.I) else [],
         posted_at=normalized.get("posted_at", ""),
         dedupe_fingerprint=fp,
+        job_identity=job_identity(normalized["employer_name"], normalized["title"],
+                                  normalized["location_city"]),
         seen_at=now_iso(),
     )
 
