@@ -1,0 +1,36 @@
+# --- Python -----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+build/
+dist/
+
+# --- Runtime state: never commit ---------------------------------------------
+# state db (idempotency ledger, DLQ), audit trail, generated CVs, sent mail,
+# Sheets snapshots. These are per-deployment and may contain PII.
+runtime/
+!runtime/.gitkeep
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.jsonl
+
+# --- Secrets -----------------------------------------------------------------
+.env
+.env.*
+!.env.example
+secrets/
+*service-account*.json
+credentials.json
+token.json
+
+# --- Editors / OS -------------------------------------------------------------
+.DS_Store
+.idea/
+.vscode/
+*.swp

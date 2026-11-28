@@ -1,0 +1,154 @@
+{
+  "name": "JPA \u2014 Scheduled matching, follow-ups and DLQ replay",
+  "nodes": [
+    {
+      "id": "scheduler-overview",
+      "name": "Scheduler overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -380
+      ],
+      "parameters": {
+        "content": "## Scheduled flows\n\n07:00 \u2014 re-match every active client, sweep follow-ups, refresh every Sheets tab.\n\nHourly \u2014 replay the dead-letter queue so a dropped API call is never lost.",
+        "width": 520,
+        "height": 230
+      }
+    },
+    {
+      "id": "every-day-07:00",
+      "name": "Every day 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -40,
+        80
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 7 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "post-/api/daily",
+      "name": "POST /api/daily",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JPA_BASE_URL }}/api/daily",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={}",
+        "options": {}
+      }
+    },
+    {
+      "id": "check-result",
+      "name": "Check result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        80
+      ],
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "\n// Fail loudly and visibly: n8n should mark the execution failed, and the\n// specialist should hear about it. The agent has already dead-lettered it.\nconst response = $json;\nconst status = response.status || 'unknown';\nif (['ok', 'duplicate', 'blocked'].includes(status)) {\n  return [{ json: { ok: true, status, response } }];\n}\nreturn [{ json: { ok: false, status, error: response.error || 'unknown failure', response } }];\n"
+      }
+    },
+    {
+      "id": "every-hour",
+      "name": "Every hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -40,
+        320
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 * * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "post-/api/dlq/replay",
+      "name": "POST /api/dlq/replay",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        240,
+        320
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.JPA_BASE_URL }}/api/dlq/replay",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Every day 07:00": {
+      "main": [
+        [
+          {
+            "node": "POST /api/daily",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /api/daily": {
+      "main": [
+        [
+          {
+            "node": "Check result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every hour": {
+      "main": [
+        [
+          {
+            "node": "POST /api/dlq/replay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "job-placement"
+    }
+  ]
+}

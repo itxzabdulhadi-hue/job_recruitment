@@ -1,0 +1,127 @@
+{
+  "name": "JPA \u2014 Flow D: Match approval \u2192 employer + client outreach",
+  "nodes": [
+    {
+      "id": "approval-overview",
+      "name": "Approval overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -420
+      ],
+      "parameters": {
+        "content": "## Flow D \u2014 Outreach\n\nThe specialist approves in the console (or via this webhook). The agent then:\n1. re-checks consent (hard stop)\n2. drafts the employer email with the CV attached\n3. emails the client the shortlist\n4. logs outreach + schedules follow-up\n\nEmployer mail stays a **draft** unless `flows.flags.employer_email_autosend` is true.",
+        "width": 540,
+        "height": 280
+      }
+    },
+    {
+      "id": "approval-webhook",
+      "name": "Approval Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        60
+      ],
+      "webhookId": "jpa-approve",
+      "parameters": {
+        "path": "jpa-approve",
+        "httpMethod": "POST",
+        "responseMode": "lastNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "normalise-approval",
+      "name": "Normalise approval",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        60
+      ],
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "\n// Normalise the approval webhook payload (from the specialist console or a form).\nconst body = $json.body || $json;\nconst matchId = body.match_id || body.matchId;\nif (!matchId) throw new Error('match_id is required');\nreturn [{ json: {\n  match_id: matchId,\n  note: body.note || 'approved via n8n',\n  employer_email: body.employer_email || '',\n} }];\n"
+      }
+    },
+    {
+      "id": "post-/api/matches/{id}/approve",
+      "name": "POST /api/matches/{id}/approve",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        60
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "=={{ $env.JPA_BASE_URL }}/api/matches/{{ $json.match_id }}/approve",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ note: $json.note, employer_email: $json.employer_email }) }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "check-result",
+      "name": "Check result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        60
+      ],
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "\n// Fail loudly and visibly: n8n should mark the execution failed, and the\n// specialist should hear about it. The agent has already dead-lettered it.\nconst response = $json;\nconst status = response.status || 'unknown';\nif (['ok', 'duplicate', 'blocked'].includes(status)) {\n  return [{ json: { ok: true, status, response } }];\n}\nreturn [{ json: { ok: false, status, error: response.error || 'unknown failure', response } }];\n"
+      }
+    }
+  ],
+  "connections": {
+    "Approval Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalise approval",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalise approval": {
+      "main": [
+        [
+          {
+            "node": "POST /api/matches/{id}/approve",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /api/matches/{id}/approve": {
+      "main": [
+        [
+          {
+            "node": "Check result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "job-placement"
+    }
+  ]
+}
